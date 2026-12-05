@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   getDefaultWallpaper,
+  getFallbackWallpapers,
   getWallpaperById,
   loadWallpaperImage,
   pickRandomWallpaper,
@@ -21,7 +22,7 @@ export interface DynamicWallpaper {
   layers: WallpaperLayer[];
   activeKey: number;
   entry: WallpaperEntry | null;
-  /** True when even the fallback image failed (render a gradient instead). */
+  /** True when every selected and bundled fallback image failed. */
   failed: boolean;
 }
 
@@ -31,8 +32,8 @@ export interface DynamicWallpaper {
  * - Random mode picks a new wallpaper on every mount (i.e. every new tab or
  *   refresh) and never repeats the previously shown one.
  * - Fixed mode always shows the wallpaper chosen in Settings.
- * - Only the selected image is loaded; a broken URL falls back to the
- *   bundled default, and if that fails too the caller renders a gradient.
+ * - Only the selected image is loaded; a broken remote URL falls back through
+ *   bundled local assets, then the caller renders a gradient if all fail.
  */
 export function useDynamicWallpaper(options: {
   mode: "random" | "fixed";
@@ -56,29 +57,33 @@ export function useDynamicWallpaper(options: {
         : (pickedRef.current ??=
             pickRandomWallpaper(ALL_WALLPAPERS, readLastWallpaperId()));
 
+    const fallbackCandidates = getFallbackWallpapers(target.id);
     setEntry(target);
+    setFailed(false);
 
-    const show = async (candidate: WallpaperEntry, isFallback: boolean) => {
+    const show = async (candidate: WallpaperEntry, fallbackIndex: number) => {
       const url = resolveWallpaperUrl(candidate, import.meta.env.BASE_URL);
       try {
-        // Only this one image is ever requested — the rest of the library
-        // stays untouched until (maybe) a future tab picks it.
         await loadWallpaperImage(url);
       } catch {
         if (cancelled) return;
-        if (!isFallback) {
-          await show(getDefaultWallpaper(), true);
+        const nextFallback = fallbackCandidates[fallbackIndex];
+        if (nextFallback) {
+          await show(nextFallback, fallbackIndex + 1);
         } else {
           setFailed(true);
         }
         return;
       }
+
       if (cancelled) return;
+      setEntry(candidate);
       saveLastWallpaperId(candidate.id);
       setFailed(false);
       keyRef.current += 1;
       const key = keyRef.current;
       setLayers((prev) => [...prev.slice(-1), { key, url }]);
+
       // Crossfade: activate on the next frame, then drop the old layer.
       const activate = window.requestAnimationFrame(() => {
         if (!cancelled) setActiveKey(key);
@@ -89,7 +94,7 @@ export function useDynamicWallpaper(options: {
       timers.current.push(activate, prune);
     };
 
-    void show(target, target.id === getDefaultWallpaper().id);
+    void show(target, 0);
 
     return () => {
       cancelled = true;
