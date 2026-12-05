@@ -117,8 +117,9 @@ export function loadWallpaperImage(
 
     const image = new Image();
     let settled = false;
+    let timeout: ReturnType<typeof setTimeout>;
     const cleanup = () => {
-      window.clearTimeout(timeout);
+      clearTimeout(timeout);
       image.onload = null;
       image.onerror = null;
     };
@@ -129,7 +130,7 @@ export function loadWallpaperImage(
       if (error) reject(error);
       else resolve();
     };
-    const timeout = window.setTimeout(() => {
+    timeout = setTimeout(() => {
       finish(new Error(`Wallpaper load timed out after ${timeoutMs}ms: ${url}`));
     }, Math.max(0, timeoutMs));
 
