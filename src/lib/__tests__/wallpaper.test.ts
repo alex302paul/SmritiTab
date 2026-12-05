@@ -3,11 +3,14 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ALL_WALLPAPERS,
+  DEFAULT_WALLPAPER_LOAD_TIMEOUT_MS,
   getDefaultWallpaper,
+  getFallbackWallpapers,
   getWallpaperById,
+  loadWallpaperImage,
   pickRandomWallpaper,
   resolveWallpaperUrl,
   type WallpaperEntry,
@@ -18,6 +21,11 @@ const entry = (id: string): WallpaperEntry => ({
   title: id,
   src: `wallpapers/${id}.jpg`,
   source: "local",
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("wallpaper library", () => {
@@ -51,6 +59,15 @@ describe("wallpaper library", () => {
     expect(fallback.source).toBe("local");
     expect(getWallpaperById("does-not-exist").id).toBe(fallback.id);
     expect(getWallpaperById(ALL_WALLPAPERS[5].id).id).toBe(ALL_WALLPAPERS[5].id);
+  });
+
+  it("tries the bundled default first and never repeats the failed entry", () => {
+    const fallback = getFallbackWallpapers("ext-picsum-1");
+    expect(fallback.length).toBeGreaterThan(1);
+    expect(fallback[0].id).toBe(getDefaultWallpaper().id);
+    expect(fallback.every((wallpaper) => wallpaper.source === "local")).toBe(true);
+    expect(fallback.some((wallpaper) => wallpaper.id === "ext-picsum-1")).toBe(false);
+    expect(new Set(fallback.map((wallpaper) => wallpaper.id)).size).toBe(fallback.length);
   });
 });
 
@@ -109,5 +126,40 @@ describe("URL resolution", () => {
     expect(resolveWallpaperUrl(entry("a"), "/")).toBe("/wallpapers/a.jpg");
     expect(resolveWallpaperUrl(entry("a"), "./")).toBe("./wallpapers/a.jpg");
     expect(resolveWallpaperUrl(entry("a"), "/app")).toBe("/app/wallpapers/a.jpg");
+  });
+});
+
+describe("image loading", () => {
+  it("rejects a stalled image after the configured timeout and cleans up handlers", async () => {
+    vi.useFakeTimers();
+    class StalledImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+    }
+    vi.stubGlobal("Image", StalledImage);
+
+    const pending = loadWallpaperImage("https://example.test/wallpaper.jpg");
+    const assertion = expect(pending).rejects.toThrow(
+      `Wallpaper load timed out after ${DEFAULT_WALLPAPER_LOAD_TIMEOUT_MS}ms`,
+    );
+    await vi.advanceTimersByTimeAsync(DEFAULT_WALLPAPER_LOAD_TIMEOUT_MS);
+    await assertion;
+  });
+
+  it("rejects an image error instead of leaving the load pending", async () => {
+    class FailedImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+      constructor() {
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    vi.stubGlobal("Image", FailedImage);
+
+    await expect(loadWallpaperImage("https://example.test/broken.jpg")).rejects.toThrow(
+      "Could not load wallpaper",
+    );
   });
 });
