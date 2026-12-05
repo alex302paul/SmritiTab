@@ -9,6 +9,7 @@ export type { WallpaperEntry };
 export const ALL_WALLPAPERS: WallpaperEntry[] = WALLPAPERS;
 
 const LAST_WALLPAPER_KEY = "smrititab:last-wallpaper-id";
+export const DEFAULT_WALLPAPER_LOAD_TIMEOUT_MS = 12_000;
 
 let memoryLastId: string | null = null;
 
@@ -23,6 +24,29 @@ export function getDefaultWallpaper(): WallpaperEntry {
       source: "local",
     }
   );
+}
+
+/**
+ * Returns bundled local candidates in fallback order. The configured default
+ * is always tried first, followed by the remaining local assets. The failed
+ * selection is excluded so the caller cannot retry the same URL forever.
+ */
+export function getFallbackWallpapers(
+  excludedId?: string,
+): WallpaperEntry[] {
+  const fallback = getDefaultWallpaper();
+  const candidates = [
+    fallback,
+    ...WALLPAPERS.filter(
+      (entry) => entry.source === "local" && entry.id !== fallback.id,
+    ),
+  ];
+  const seen = new Set<string>();
+  return candidates.filter((entry) => {
+    if (!entry.src || entry.id === excludedId || seen.has(entry.id)) return false;
+    seen.add(entry.id);
+    return true;
+  });
 }
 
 export function getWallpaperById(id: string | null | undefined): WallpaperEntry {
@@ -77,16 +101,40 @@ export function saveLastWallpaperId(id: string): void {
   }
 }
 
-/** Loads one image, resolving on success and rejecting on any failure. */
-export function loadWallpaperImage(url: string): Promise<void> {
+/**
+ * Loads one image with a finite timeout. Event handlers and the timeout are
+ * always cleaned up, including on network errors and slow/stalled CDNs.
+ */
+export function loadWallpaperImage(
+  url: string,
+  timeoutMs = DEFAULT_WALLPAPER_LOAD_TIMEOUT_MS,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!url) {
       reject(new Error("Empty wallpaper URL"));
       return;
     }
+
     const image = new Image();
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error(`Could not load wallpaper: ${url}`));
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timeout);
+      image.onload = null;
+      image.onerror = null;
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const timeout = window.setTimeout(() => {
+      finish(new Error(`Wallpaper load timed out after ${timeoutMs}ms: ${url}`));
+    }, Math.max(0, timeoutMs));
+
+    image.onload = () => finish();
+    image.onerror = () => finish(new Error(`Could not load wallpaper: ${url}`));
     image.src = url;
   });
 }
